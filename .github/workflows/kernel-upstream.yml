@@ -413,6 +413,10 @@ jobs:
           # --- init + pack cpio ---
           cp initramfs/init initramfs-root/init
           chmod +x initramfs-root/init
+          cp -r initramfs/etc/. initramfs-root/etc/ 2>/dev/null || true
+          for cmd in udhcpd; do
+            ln -sf busybox "initramfs-root/bin/$cmd" 2>/dev/null || true
+          done
           (cd initramfs-root && find . -print0 | cpio --null -ov -H newc 2>/dev/null) | gzip -9 > initramfs.cpio.gz
           ls -la initramfs.cpio.gz
           ls -la initramfs-root/bin | head -40

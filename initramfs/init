@@ -67,6 +67,10 @@ for ifc in usb0 usb1; do
     ifconfig "$ifc" 172.16.42.1 netmask 255.255.255.0 up
   fi
 done
+# DHCP server for the RNDIS side (Windows gets 172.16.42.2-10, gateway .1)
+if [ -f /etc/udhcpd.conf ]; then
+  udhcpd /etc/udhcpd.conf 2>/dev/null
+fi
 # telnetd gives a network shell on 172.16.42.1:23 after the host brings usb0 up
 telnetd -l /bin/sh -p 23 2>/dev/null
 
@@ -83,9 +87,34 @@ showinfo() {
   echo
 }
 
+# --- one-shot autotest: log to serial console + /dev/console + file ---
+(
+  sleep 3
+  {
+    echo "=== autotest $(date 2>/dev/null) ==="
+    echo "--- DRM/probe dmesg (filtered) ---"
+    dmesg | grep -iE 'msm|drm|panel|dsi|mdp|adreno|gpu|rmi|synaptics|wled|lab|ibb|regulator|usb|gadget|udc' | tail -n 120
+    echo "--- drmprobe (30s) ---"
+    drmprobe 30
+    echo "drmprobe rc=$?"
+    echo "--- evprobe -w 2 ---"
+    evprobe -w 2
+    echo "evprobe rc=$?"
+    echo "--- eglprobe ---"
+    eglprobe
+    echo "eglprobe rc=$?"
+    echo "--- end autotest ---"
+  } > /tmp/autotest.log 2>&1
+  cat /tmp/autotest.log > /dev/console 2>/dev/null
+  [ -c /dev/ttyGS0 ] && cat /tmp/autotest.log > /dev/ttyGS0 2>/dev/null
+  # keep a gradient up for manual inspection (rebinds if drmprobe above exited)
+  drmprobe 3600 >/dev/null 2>&1 &
+) &
+
 while true; do
   if [ -c /dev/ttyGS0 ]; then
     showinfo > /dev/ttyGS0 2>&1
+    cat /tmp/autotest.log > /dev/ttyGS0 2>/dev/null
     cttyhack /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1
   fi
   sleep 1

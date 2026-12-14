@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -98,7 +99,12 @@ static int probe_one(const char *path, int hold)
             if (conn->encoder_id) {
                 drmModeEncoder *enc = drmModeGetEncoder(fd, conn->encoder_id);
                 if (enc) {
-                    crtc = enc->crtc_id;
+                    for (int c = 0; c < res->count_crtcs; c++) {
+                        if (res->crtcs[c] == enc->crtc_id) {
+                            crtc = enc->crtc_id;
+                            break;
+                        }
+                    }
                     drmModeFreeEncoder(enc);
                 }
             }
@@ -127,18 +133,30 @@ static int probe_one(const char *path, int hold)
                     }
                 }
             }
-            if (crtc < 0)
+            if (crtc < 0 && res->count_crtcs > 0)
                 crtc = res->crtcs[0];
+            if (crtc < 0)
+                goto next_conn;
+            int mode_idx = 0;
+            for (int m = 0; m < conn->count_modes; m++) {
+                if (conn->modes[m].type & DRM_MODE_TYPE_PREFERRED) {
+                    mode_idx = m;
+                    break;
+                }
+                if (conn->modes[m].hdisplay == 1080 && conn->modes[m].vdisplay == 1920)
+                    mode_idx = m;
+            }
             if (conn->connection == DRM_MODE_CONNECTED && chosen_conn < 0) {
                 chosen_conn = conn->connector_id;
                 chosen_crtc = crtc;
-                chosen_mode = conn->modes[0];
+                chosen_mode = conn->modes[mode_idx];
             } else if (conn->connection != DRM_MODE_CONNECTED && fallback_conn < 0) {
                 fallback_conn = conn->connector_id;
                 fallback_crtc = crtc;
-                fallback_mode = conn->modes[0];
+                fallback_mode = conn->modes[mode_idx];
             }
         }
+next_conn:
         drmModeFreeConnector(conn);
     }
 
@@ -176,10 +194,16 @@ static int probe_one(const char *path, int hold)
         return 3;
     }
 
-    void *map = NULL;
-    ret = drmModeMapDumbBuffer(fd, handle, &map);
-    if (ret || !map) {
+    uint64_t map_offset = 0;
+    ret = drmModeMapDumbBuffer(fd, handle, &map_offset);
+    if (ret) {
         fprintf(stderr, "drmModeMapDumbBuffer: %s\n", strerror(errno));
+        return 3;
+    }
+    void *map = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     fd, (off_t)map_offset);
+    if (map == MAP_FAILED) {
+        fprintf(stderr, "mmap dumb buffer: %s\n", strerror(errno));
         return 3;
     }
     uint32_t *px = map;

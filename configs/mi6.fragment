@@ -143,8 +143,20 @@ CONFIG_REGULATOR_QCOM_LABIBB=y
 CONFIG_MSM_GPUCC_8998=y
 CONFIG_MSM_MMCC_8998=y
 CONFIG_QCOM_OCMEM=y
+# DRM_MSM is tristate and capped at m when QCOM_LLCC=m (Kconfig "depends on
+# QCOM_LLCC || QCOM_LLCC=n"); make LLCC built-in so DRM_MSM can be =y.
+CONFIG_QCOM_LLCC=y
+# Symbols selected/used by DRM_MSM that the baseline left as modules.
+CONFIG_DRM_EXEC=y
+CONFIG_DRM_GPUVM=y
+CONFIG_DRM_SCHED=y
+CONFIG_DRM_GEM_DMA_HELPER=y
+CONFIG_QCOM_MDT_LOADER=y
+CONFIG_QCOM_PAS=y
 CONFIG_DRM_MSM=y
 CONFIG_DRM_MSM_GPU_STATE=y
+# Panel + WLED backlight depend on BACKLIGHT_CLASS_DEVICE, which was =m.
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
 CONFIG_DRM_PANEL_JDI_R63452=y
 CONFIG_BACKLIGHT_QCOM_WLED=y
 # Synaptics RMI4 touchscreen (sagit uses F01/F12/F1A)
@@ -153,6 +165,9 @@ CONFIG_RMI4_I2C=y
 CONFIG_RMI4_F12=y
 CONFIG_RMI4_F1A=y
 CONFIG_RMI4_F11=y
+# Qualcomm APSS watchdog: without a built-in driver the bootloader-armed
+# watchdog resets the phone a few seconds into an initramfs boot.
+CONFIG_QCOM_WDT=y
 # 禁用 u_serial 内核 printk 控制台以避免 RCU/workqueue 死锁；/dev/ttyGS0 由 g_serial + serial-getty 提供
 # CONFIG_U_SERIAL_CONSOLE is not set
 CONFIG_USB_G_SERIAL=y

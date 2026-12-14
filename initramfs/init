@@ -1,23 +1,92 @@
 #!/bin/sh
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-/bin/busybox mkdir -p /proc /sys /dev /dev/pts /tmp /run /etc /usr/bin /usr/sbin
+/bin/busybox mkdir -p /proc /sys /dev /dev/pts /dev/shm /tmp /run /etc /usr/bin /usr/sbin /sbin /bin
 /bin/busybox --install -s
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm /tmp /run
 mount -t devpts devpts /dev/pts 2>/dev/null
-
-# Foreground Serial Console on ttyGS0 (PID 1)
-export PS1='sagit# '
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+mkdir -p /sys/kernel/config /sys/kernel/debug
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 export TERM=vt100
+export PS1='sagit-ch1# '
+export EGL_PLATFORM=surfaceless
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0
+export LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri
+echo "<6>sagit-ch1: init start" > /dev/kmsg
+
+# --- USB gadget: ACM (ttyGS0 serial shell) + RNDIS (usb0, 172.16.42.1) ---
+G=/sys/kernel/config/usb_gadget/mi6
+mkdir -p "$G"
+echo 0x1d6b > "$G/idVendor"
+echo 0x0104 > "$G/idProduct"
+echo 0x0200 > "$G/bcdUSB"
+mkdir -p "$G/strings/0x409"
+echo "mi6-ch1-001" > "$G/strings/0x409/serialnumber"
+echo "Xiaomi" > "$G/strings/0x409/manufacturer"
+echo "Mi 6 Mainline Ch1 PoC" > "$G/strings/0x409/product"
+mkdir -p "$G/configs/c.1/strings/0x409"
+echo "ACM+RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+echo 500 > "$G/configs/c.1/MaxPower"
+mkdir -p "$G/functions/acm.usb0"
+mkdir -p "$G/functions/rndis.usb0"
+echo "02:06:00:00:00:03" > "$G/functions/rndis.usb0/dev_addr"
+echo "02:06:00:00:00:04" > "$G/functions/rndis.usb0/host_addr"
+ln -sf "$G/functions/acm.usb0" "$G/configs/c.1/acm.usb0"
+ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/rndis.usb0"
+echo RNDIS > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null
+echo 5162001 > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" 2>/dev/null
+echo 1 > "$G/os_desc/use"
+echo 0xcd > "$G/os_desc/b_vendor_code"
+echo MSFT100 > "$G/os_desc/qw_sign"
+ln -sf "$G/configs/c.1" "$G/os_desc/c.1"
+
+i=0
+UDC=""
+while [ "$i" -lt 60 ]; do
+  UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+  [ -n "$UDC" ] && break
+  sleep 1
+  i=$((i + 1))
+done
+if [ -n "$UDC" ]; then
+  echo "$UDC" > "$G/UDC"
+  echo "<6>sagit-ch1: gadget bound to $UDC" > /dev/kmsg
+else
+  echo "<6>sagit-ch1: no UDC found" > /dev/kmsg
+fi
+
+sleep 2
+ifconfig lo 127.0.0.1 up 2>/dev/null
+for ifc in usb0 usb1; do
+  if [ -d "/sys/class/net/$ifc" ]; then
+    ifconfig "$ifc" 172.16.42.1 netmask 255.255.255.0 up
+  fi
+done
+# telnetd gives a network shell on 172.16.42.1:23 after the host brings usb0 up
+telnetd -l /bin/sh -p 23 2>/dev/null
+
+showinfo() {
+  echo "=== Xiaomi Mi 6 (sagit) mainline chapter-1 initramfs ==="
+  echo "kernel: $(uname -a)"
+  echo "DRM cards:"
+  ls -l /dev/dri 2>/dev/null || echo "  (none)"
+  echo "input devices:"
+  ls /dev/input 2>/dev/null || echo "  (none)"
+  echo "net:"
+  ls /sys/class/net 2>/dev/null
+  echo "cmds: drmprobe [secs] | eglprobe | evprobe [-w secs] | dmesg | tail"
+  echo
+}
+
 while true; do
-    if [ -c /dev/ttyGS0 ]; then
-        echo "<6>sagit-mainline: starting shell on ttyGS0" > /dev/kmsg
-        echo "" > /dev/ttyGS0
-        echo "=== Welcome to Xiaomi 6 (Sagit) Mainline Linux 7.2 ===" > /dev/ttyGS0
-        echo "Tip: Run 'touch /tmp/stay' to cancel the 60s auto-reboot." > /dev/ttyGS0
-        echo "" > /dev/ttyGS0
-        /bin/sh </dev/ttyGS0 >/dev/ttyGS0 2>&1
-    fi
-    sleep 1
+  if [ -c /dev/ttyGS0 ]; then
+    showinfo > /dev/ttyGS0 2>&1
+    cttyhack /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1
+  fi
+  sleep 1
 done

@@ -1,5 +1,10 @@
 # Mi 6 Debian 移植配置片段：合并到 ilertnost sagit_defconfig 之上
 # USB gadget：ACM 串口（救援通道）+ NCM (macOS + Linux 免驱以太网) + RNDIS 网络，configfs 方式
+CONFIG_USB_DWC3=y
+CONFIG_USB_DWC3_QCOM=y
+CONFIG_USB_ROLE_SWITCH=y
+CONFIG_USB_LIBCOMPOSITE=y
+CONFIG_PHY_QCOM_QMP_USB=y
 CONFIG_USB_CONFIGFS=y
 CONFIG_USB_CONFIGFS_ACM=y
 CONFIG_USB_CONFIGFS_NCM=y
@@ -132,12 +137,22 @@ CONFIG_POWER_RESET_QCOM_PON=y
 CONFIG_POWER_RESET_MSM=y
 CONFIG_REGULATOR_QCOM_LABIBB=y
 
-# GPU 与显示核心时钟与驱动 (GPUCC/MMCC 内置；msm 保持模块化以配合 rootfs 固件与 modprobe.d 参数)
+# GPU 与显示核心时钟与驱动
+# chapter 1 PoC: build DRM_MSM + panel + backlight + touch into the kernel
+# (initramfs-only boot has no modules tree unless we copy it).
 CONFIG_MSM_GPUCC_8998=y
 CONFIG_MSM_MMCC_8998=y
-CONFIG_DRM_MSM=m
+CONFIG_QCOM_OCMEM=y
+CONFIG_DRM_MSM=y
 CONFIG_DRM_MSM_GPU_STATE=y
-CONFIG_DRM_PANEL_JDI_FHD_R63452=y
+CONFIG_DRM_PANEL_JDI_R63452=y
+CONFIG_BACKLIGHT_QCOM_WLED=y
+# Synaptics RMI4 touchscreen (sagit uses F01/F12/F1A)
+CONFIG_RMI4_CORE=y
+CONFIG_RMI4_I2C=y
+CONFIG_RMI4_F12=y
+CONFIG_RMI4_F1A=y
+CONFIG_RMI4_F11=y
 # 禁用 u_serial 内核 printk 控制台以避免 RCU/workqueue 死锁；/dev/ttyGS0 由 g_serial + serial-getty 提供
 # CONFIG_U_SERIAL_CONSOLE is not set
 CONFIG_USB_G_SERIAL=y

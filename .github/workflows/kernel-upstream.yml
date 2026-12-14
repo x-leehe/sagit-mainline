@@ -8,6 +8,8 @@ on:
       - 'dts/**'
       - 'patches/**'
       - 'rootfs-integration/**'
+      - 'initramfs/**'
+      - 'probes/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -18,7 +20,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       TAG: ${{ github.event.inputs.tag || 'v7.3.5' }}
       CROSS_COMPILE: aarch64-linux-gnu-
@@ -31,9 +33,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
             flex bison bc libssl-dev libelf-dev cpio \
-            build-essential dwarves zstd cpio
+            build-essential dwarves zstd \
+            libdrm-dev libegl-dev libgles-dev
 
       - name: Clone upstream stable at tag
         run: |
@@ -48,8 +51,8 @@ jobs:
           curl -fL -o kernel/arch/arm64/configs/sagit_defconfig \
             https://raw.githubusercontent.com/ilertnost/kernel_xiaomi_msm8998-mainline/master/arch/arm64/configs/sagit_defconfig
           wc -l kernel/arch/arm64/configs/sagit_defconfig
-          # bring the device fixes: clone ilertnost (full, for history) and
-          # cherry-pick the driver commits onto 7.3.5; replace the dts wholesale
+          # bring the device fixes: clone ilertnost (blobless, for history) and
+          # cherry-pick the driver commits onto the stable tag; replace the dts wholesale
           git clone --filter=blob:none \
             https://github.com/ilertnost/kernel_xiaomi_msm8998-mainline ilertnost
           cd ilertnost
@@ -79,7 +82,7 @@ jobs:
                arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dts
           fi
 
-          # Apply sagit device tree and kernel patches AFTER cherry-picks so they are not reverted by git reset --hard
+          # Apply sagit kernel patches AFTER cherry-picks so they are not reverted by git reset --hard
           for P in ../patches/*.patch; do
             if [ -f "$P" ]; then
               echo "Applying $P..."
@@ -93,7 +96,8 @@ jobs:
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- sagit_defconfig
           ./scripts/kconfig/merge_config.sh -m .config ../configs/mi6.fragment
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          grep -E 'CONFIG_ARCH_QCOM|CONFIG_EXT4_FS=|CONFIG_CONFIGFS_FS=|CONFIG_USB_DWC3_QCOM|CONFIG_CRYPTO_CRC32C|CONFIG_USB_CONFIGFS_ACM' .config || true
+          echo "--- selected config ---"
+          grep -E 'CONFIG_DRM_MSM=|CONFIG_DRM_PANEL_JDI_R63452=|CONFIG_BACKLIGHT_QCOM_WLED=|CONFIG_RMI4_|CONFIG_USB_CONFIGFS_ACM=|CONFIG_USB_DWC3_QCOM=|CONFIG_QCOM_OCMEM=|CONFIG_PHY_QCOM_QMP=|CONFIG_QCOM_LLCC=|CONFIG_DRM_SIMPLEDRM=' .config || true
 
       - name: Build kernel, DTBs, modules
         run: |
@@ -105,32 +109,313 @@ jobs:
           tar -czf ../modules.tar.gz -C ../modules lib
           gzip -9 -c arch/arm64/boot/Image > Image.gz
           cat Image.gz arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dtb > Image.gz-dtb
-          ls -la arch/arm64/boot/Image Image.gz-dtb
+          ls -la arch/arm64/boot/Image Image.gz-dtb arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dtb
 
-      - name: Get arm64 static busybox
+      - name: Fetch firmware (pmOS APKs)
         run: |
-          sudo dpkg --add-architecture arm64
-          printf 'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main universe\n' | sudo tee /etc/apt/sources.list.d/arm64.list
-          sudo apt-get update
-          cd /tmp && apt-get download busybox-static:arm64
-          mkdir busybox-root && dpkg -x busybox-static_*.deb busybox-root
-          BB=$(find busybox-root -type f -name busybox | head -1)
-          mkdir -p "$GITHUB_WORKSPACE/busybox-arm64"
-          cp "$BB" "$GITHUB_WORKSPACE/busybox-arm64/busybox"
+          python3 - <<'PYFW'
+          import urllib.request, io, tarfile, os, time
 
-      - name: Assemble rescue initramfs (gadget + telnetd, 7.3.5 test shell)
+          REPOS = [
+            ("https://mirror.postmarketos.org/postmarketos", ["v25.12", "v25.06", "v24.12"],
+             ["firmware-xiaomi-sagit", "soc-qcom-msm8998-nonfree-firmware", "firmware-qcom-adreno-a530"]),
+            ("https://dl-cdn.alpinelinux.org/alpine", ["v3.23", "v3.22", "v3.21"],
+             ["linux-firmware-qca"]),
+          ]
+          DEST = "initramfs-fw"
+          os.makedirs(DEST, exist_ok=True)
+          UA = {"User-Agent": "Mozilla/5.0 (sagit-ch1-ci)"}
+
+          def get(url, timeout=120):
+              last = None
+              for attempt in range(3):
+                  try:
+                      req = urllib.request.Request(url, headers=UA)
+                      return urllib.request.urlopen(req, timeout=timeout).read()
+                  except Exception as e:
+                      last = e
+                      print(f"  retry {attempt+1} {url}: {e}", flush=True)
+                      time.sleep(2)
+              raise last
+
+          def index_rel(base, rels):
+              for rel in rels:
+                  url = (f"{base}/{rel}/aarch64/APKINDEX.tar.gz" if "postmarketos" in base
+                         else f"{base}/{rel}/main/aarch64/APKINDEX.tar.gz")
+                  try:
+                      data = get(url, 40)
+                      return rel, url, data
+                  except Exception as e:
+                      print(f"{base}/{rel}: {e}", flush=True)
+              raise SystemExit(f"no usable release under {base}")
+
+          def resolve(index_bytes, pkg):
+              tf = tarfile.open(fileobj=io.BytesIO(index_bytes), mode="r:gz")
+              text = tf.extractfile("APKINDEX").read().decode()
+              cur = {}
+              for line in text.splitlines() + [""]:
+                  if not line.strip():
+                      if cur.get("P") == pkg and cur.get("V"):
+                          return f"{cur['P']}-{cur['V']}.apk"
+                      cur = {}
+                  elif ":" in line and not line.startswith(" "):
+                      k, v = line.split(":", 1)
+                      cur[k] = v.strip()
+              return None
+
+          def extract_firmware(apk_blob, dest):
+              n = 0
+              i = apk_blob.find(b"\x1f\x8b")
+              while i >= 0:
+                  try:
+                      tf = tarfile.open(fileobj=io.BytesIO(apk_blob[i:]), mode="r:gz")
+                      advanced = False
+                      for m in tf.getmembers():
+                          name = m.name.removeprefix("./")
+                          if m.isfile() and (name.startswith("usr/") or name.startswith("lib/")):
+                              out = os.path.join(dest, name)
+                              os.makedirs(os.path.dirname(out), exist_ok=True)
+                              with open(out, "wb") as f:
+                                  f.write(tf.extractfile(m).read())
+                              n += 1
+                      i = apk_blob.find(b"\x1f\x8b", i + tf.offset)
+                      advanced = True
+                      if not advanced:
+                          i = apk_blob.find(b"\x1f\x8b", i + 1)
+                  except Exception:
+                      i = apk_blob.find(b"\x1f\x8b", i + 1)
+              return n
+
+          total = 0
+          for base, rels, pkgs in REPOS:
+              rel, idx_url, idx_data = index_rel(base, rels)
+              print(f"repo: {base}/{rel}", flush=True)
+              for pkg in pkgs:
+                  fn = resolve(idx_data, pkg)
+                  if not fn:
+                      print(f"MISSING: {pkg}", flush=True)
+                      continue
+                  url = (f"{base}/{rel}/aarch64/{fn}" if "postmarketos" in base
+                         else f"{base}/{rel}/main/aarch64/{fn}")
+                  print("fetch:", url, flush=True)
+                  blob = get(url)
+                  n = extract_firmware(blob, DEST)
+                  total += n
+                  print(f"  extracted {n} files from {fn}", flush=True)
+          print("total firmware files:", total, flush=True)
+          assert total > 10, "too few firmware files extracted"
+          PYFW
+          ls initramfs-fw/usr/lib/firmware 2>/dev/null | head -20 || true
+          ls initramfs-fw/lib/firmware 2>/dev/null | head -20 || true
+
+      - name: Fetch Alpine static busybox (musl, static)
         run: |
-          mkdir -p initramfs-root/bin initramfs-root/sbin initramfs-root/dev initramfs-root/proc initramfs-root/sys initramfs-root/tmp initramfs-root/run initramfs-root/etc initramfs-root/mnt initramfs-root/sys/kernel/config initramfs-root/sys/class
-          cp busybox-arm64/busybox initramfs-root/bin/busybox
+          python3 - <<'PYB'
+          import urllib.request, io, tarfile, os
+          base = "https://dl-cdn.alpinelinux.org/alpine"
+          rel = None
+          idx = None
+          for cand in ["v3.23", "v3.22", "v3.21", "latest-stable"]:
+              try:
+                  idx = urllib.request.urlopen(f"{base}/{cand}/main/aarch64/APKINDEX.tar.gz", timeout=20).read()
+                  rel = cand
+                  break
+              except Exception as e:
+                  print(f"alpine {cand}: {e}")
+          assert rel, "no alpine repo"
+          tf = tarfile.open(fileobj=io.BytesIO(idx), mode="r:gz")
+          t = tf.extractfile("APKINDEX").read().decode()
+          fn = None
+          cur = {}
+          for line in t.splitlines() + [""]:
+              if not line.strip():
+                  if cur.get("P") == "busybox-static" and cur.get("V"):
+                      fn = f"busybox-static-{cur['V']}.apk"
+                      break
+                  cur = {}
+              elif ":" in line and not line.startswith(" "):
+                  k, v = line.split(":", 1)
+                  cur[k] = v.strip()
+          assert fn, "busybox-static not in alpine index"
+          blob = urllib.request.urlopen(f"{base}/{rel}/main/aarch64/{fn}", timeout=120).read()
+          i = blob.find(b"\x1f\x8b")
+          got = False
+          while i >= 0:
+              try:
+                  t2 = tarfile.open(fileobj=io.BytesIO(blob[i:]), mode="r:gz")
+                  for m in t2.getmembers():
+                      if m.isfile() and (m.name.endswith("busybox.static") or m.name.endswith("/busybox.static")):
+                          data = t2.extractfile(m).read()
+                          open("busybox-static-arm64", "wb").write(data)
+                          got = True
+                  if got:
+                      break
+              except Exception:
+                  pass
+              i = blob.find(b"\x1f\x8b", i + 1)
+          assert got, "busybox.static not extracted"
+          print("alpine busybox.static extracted:", rel, fn)
+          PYB
+          file busybox-static-arm64
+          ls -la busybox-static-arm64
+
+      - name: Fetch arm64 GL/DRM runtime libs + build probes + assemble initramfs
+        run: |
+          set -e
+          # --- arm64 runtime packages (Ubuntu noble main) ---
+          mkdir -p debs
+          python3 - <<'PYDEB'
+          import urllib.request, os, time
+          DEBS = [
+            "pool/main/g/glibc/libc6_2.39-0ubuntu8_arm64.deb",
+            "pool/main/g/gcc-14/libgcc-s1_14-20240412-0ubuntu1_arm64.deb",
+            "pool/main/g/gcc-14/libstdc++6_14-20240412-0ubuntu1_arm64.deb",
+            "pool/main/libc/libcap2/libcap2_2.66-5ubuntu2_arm64.deb",
+            "pool/main/k/kmod/libkmod2_31+20240202-2ubuntu7_arm64.deb",
+            "pool/main/u/util-linux/libmount1_2.39.3-9ubuntu6_arm64.deb",
+            "pool/main/u/util-linux/libblkid1_2.39.3-9ubuntu6_arm64.deb",
+            "pool/main/u/util-linux/libuuid1_2.39.3-9ubuntu6_arm64.deb",
+            "pool/main/u/util-linux/libsmartcols1_2.39.3-9ubuntu6_arm64.deb",
+            "pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_arm64.deb",
+            "pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2_arm64.deb",
+            "pool/main/s/systemd/libudev1_255.4-1ubuntu8_arm64.deb",
+            "pool/main/e/expat/libexpat1_2.6.1-2build1_arm64.deb",
+            "pool/main/libf/libffi/libffi8_3.4.6-1build1_arm64.deb",
+            "pool/main/libb/libbsd/libbsd0_0.12.1-1build1_arm64.deb",
+            "pool/main/libm/libmd/libmd0_1.1.0-2build1_arm64.deb",
+            "pool/main/libp/libpciaccess/libpciaccess0_0.17-3build1_arm64.deb",
+            "pool/main/libz/libzstd/libzstd1_1.5.5+dfsg2-2build1_arm64.deb",
+            "pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2_arm64.deb",
+            "pool/main/libd/libdrm/libdrm2_2.4.120-2build1_arm64.deb",
+            "pool/main/libd/libdrm/libdrm-amdgpu1_2.4.120-2build1_arm64.deb",
+            "pool/main/libd/libdrm/libdrm-freedreno1_2.4.120-2build1_arm64.deb",
+            "pool/main/libd/libdrm/libdrm-nouveau2_2.4.120-2build1_arm64.deb",
+            "pool/main/libd/libdrm/libdrm-radeon1_2.4.120-2build1_arm64.deb",
+            "pool/main/libg/libglvnd/libglvnd0_1.7.0-1build1_arm64.deb",
+            "pool/main/libg/libglvnd/libegl1_1.7.0-1build1_arm64.deb",
+            "pool/main/libg/libglvnd/libgles2_1.7.0-1build1_arm64.deb",
+            "pool/main/w/wayland/libwayland-client0_1.22.0-2.1build1_arm64.deb",
+            "pool/main/w/wayland/libwayland-server0_1.22.0-2.1build1_arm64.deb",
+            "pool/main/m/mesa/libgbm1_24.0.5-1ubuntu1_arm64.deb",
+            "pool/main/m/mesa/libglapi-mesa_24.0.5-1ubuntu1_arm64.deb",
+            "pool/main/m/mesa/libegl-mesa0_24.0.5-1ubuntu1_arm64.deb",
+            "pool/main/m/mesa/libgl1-mesa-dri_24.0.5-1ubuntu1_arm64.deb",
+            "pool/main/l/llvm-toolchain-17/libllvm17t64_17.0.6-9ubuntu1_arm64.deb",
+          ]
+          MIRRORS = [
+            "http://ports.ubuntu.com/ubuntu-ports",
+            "http://mirrors.ustc.edu.cn/ubuntu-ports",
+            "http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports",
+            "http://mirror.enzu.com/ubuntu-ports",
+          ]
+          for p in DEBS:
+              dst = os.path.join("debs", os.path.basename(p))
+              if os.path.exists(dst) and os.path.getsize(dst) > 1000:
+                  continue
+              ok = False
+              last = None
+              for m in MIRRORS:
+                  for attempt in range(2):
+                      try:
+                          req = urllib.request.Request(f"{m}/{p}", headers={"User-Agent": "sagit-ch1-ci"})
+                          data = urllib.request.urlopen(req, timeout=180).read()
+                          if len(data) < 1000:
+                              raise RuntimeError("too small")
+                          open(dst, "wb").write(data)
+                          print(f"fetched {os.path.basename(p)} from {m} ({len(data)} bytes)", flush=True)
+                          ok = True
+                          break
+                      except Exception as e:
+                          last = e
+                          print(f"  retry {m} {os.path.basename(p)}: {e}", flush=True)
+                          time.sleep(1)
+                  if ok:
+                      break
+              if not ok:
+                  raise SystemExit(f"failed to fetch {p}: {last}")
+          PYDEB
+
+          # --- initramfs skeleton + busybox applets ---
+          rm -rf initramfs-root
+          mkdir -p initramfs-root/bin initramfs-root/sbin initramfs-root/dev initramfs-root/proc \
+                   initramfs-root/sys initramfs-root/tmp initramfs-root/run initramfs-root/etc \
+                   initramfs-root/mnt initramfs-root/usr/bin initramfs-root/usr/sbin initramfs-root/lib \
+                   initramfs-root/usr/lib initramfs-root/lib/firmware
+          cp busybox-static-arm64 initramfs-root/bin/busybox
           chmod +x initramfs-root/bin/busybox
           ln -sf busybox initramfs-root/bin/sh
-          for cmd in sleep echo cat ls mkdir mount mknod grep sync dd reboot ifconfig telnetd cttyhack ps kill hexdump; do
+          for cmd in sleep echo cat ls mkdir mount mknod grep sync dd reboot poweroff \
+                     ifconfig telnetd cttyhack ps kill lsmod modprobe head tail dmesg \
+                     find basename dirname stty hexdump free uname; do
             ln -sf busybox "initramfs-root/bin/$cmd"
           done
+          for cmd in ip; do
+            ln -sf ../bin/busybox "initramfs-root/sbin/$cmd" 2>/dev/null || true
+          done
+
+          # --- unpack arm64 runtime debs ---
+          for d in debs/*.deb; do
+            dpkg-deb -x "$d" initramfs-root
+          done
+          echo "--- extracted loader/libs ---"
+          find initramfs-root -name 'ld-linux-aarch64.so.1' -o -name 'ld-*.so' | head
+          ls initramfs-root/usr/lib/aarch64-linux-gnu | head -30 || true
+          ls initramfs-root/usr/lib/aarch64-linux-gnu/dri 2>/dev/null | grep -iE 'freedreno|msm|kms_swrast|swrast' || true
+          find initramfs-root -path '*egl_vendor.d*' | head || true
+          # Dynamic loader symlink at the canonical path the ELF interpreter expects.
+          LOADER=$(find initramfs-root -name 'ld-linux-aarch64.so.1' | head -1)
+          test -n "$LOADER"
+          REL=${LOADER#initramfs-root}
+          ln -sf "$REL" initramfs-root/lib/ld-linux-aarch64.so.1
+          if [ -d initramfs-root/usr/lib/aarch64-linux-gnu ] && [ ! -e initramfs-root/lib/aarch64-linux-gnu ]; then
+            ln -s ../usr/lib/aarch64-linux-gnu initramfs-root/lib/aarch64-linux-gnu
+          fi
+          if [ -d initramfs-root/lib/aarch64-linux-gnu ] && [ ! -e initramfs-root/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 ]; then
+            # keep both search paths usable for anything linked against rpath-less sonames
+            ln -sf ../../../lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 initramfs-root/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 2>/dev/null || true
+          fi
+
+          # --- firmware into /lib/firmware ---
+          ROOT=$PWD/initramfs-root
+          if [ -d initramfs-fw ]; then
+            (cd initramfs-fw && find . -type f | while read -r f; do
+              case "$f" in
+                ./usr/lib/firmware/*) rel="${f#./usr/lib/firmware/}" ;;
+                ./lib/firmware/*)     rel="${f#./lib/firmware/}" ;;
+                *) continue ;;
+              esac
+              mkdir -p "$(dirname "$ROOT/lib/firmware/$rel")"
+              cp -a "$f" "$ROOT/lib/firmware/$rel"
+            done)
+          fi
+          echo "--- firmware check ---"
+          find initramfs-root/lib/firmware -iname '*a540*' -o -iname '*a530*' -o -path '*WCN3990*' | head -40 || true
+          test -f initramfs-root/lib/firmware/qcom/msm8998/xiaomi/a540_zap.mbn \
+            && echo "a540_zap.mbn present" \
+            || echo "WARN: qcom/msm8998/xiaomi/a540_zap.mbn missing (will show what exists above)"
+          ls initramfs-root/lib/firmware/qcom/msm8998 2>/dev/null || true
+
+          # --- compile probes ---
+          mkdir -p probe-headers
+          rm -f probe-headers/EGL probe-headers/GLES2 probe-headers/GLES3 probe-headers/KHR probe-headers/libdrm
+          ln -s /usr/include/EGL probe-headers/EGL
+          ln -s /usr/include/GLES2 probe-headers/GLES2
+          ln -s /usr/include/GLES3 probe-headers/GLES3
+          ln -s /usr/include/KHR probe-headers/KHR
+          ln -s /usr/include/libdrm probe-headers/libdrm
+          SYSLIB=$PWD/initramfs-root/usr/lib/aarch64-linux-gnu
+          CF="-O2 -Wall -I$PWD/probe-headers -I$PWD/probe-headers/libdrm -Wl,-rpath-link,$SYSLIB -L$SYSLIB"
+          aarch64-linux-gnu-gcc $CF -DEGL_NO_X11 -o initramfs-root/bin/drmprobe probes/drmprobe.c -l:libdrm.so.2
+          aarch64-linux-gnu-gcc $CF -DEGL_NO_X11 -o initramfs-root/bin/eglprobe probes/eglprobe.c -l:libEGL.so.1 -l:libGLESv2.so.2
+          aarch64-linux-gnu-gcc -O2 -Wall -static -o initramfs-root/bin/evprobe probes/evprobe.c
+          file initramfs-root/bin/drmprobe initramfs-root/bin/eglprobe initramfs-root/bin/evprobe
+
+          # --- init + pack cpio ---
           cp initramfs/init initramfs-root/init
           chmod +x initramfs-root/init
-          (cd initramfs-root && find . | cpio -o -H newc) | gzip -9 > initramfs.cpio.gz
+          (cd initramfs-root && find . -print0 | cpio --null -ov -H newc 2>/dev/null) | gzip -9 > initramfs.cpio.gz
           ls -la initramfs.cpio.gz
+          ls -la initramfs-root/bin | head -40
 
       - name: Pack boot-upstream.img
         run: |
@@ -145,7 +430,7 @@ jobs:
             --second_offset 0xf00000 \
             --tags_offset 0x100 \
             --board sagit \
-            --cmdline "clk_ignore_unused console=tty1 msm.separate_gpu_kms=1" \
+            --cmdline "clk_ignore_unused pd_ignore_unused console=tty1 msm.separate_gpu_kms=1 loglevel=7" \
             --output boot-upstream.img
           python3 - <<'PYEOF'
           import struct
@@ -162,20 +447,22 @@ jobs:
         run: |
           mkdir -p out
           KVER=$(cat kver.txt)
-          cp kernel/arch/arm64/boot/Image out/
+          cp kernel/arch/arm64/boot/Image out/Image
           cp kernel/arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dtb out/
           cp kernel/Image.gz-dtb out/
           cp kernel/.config out/config-$KVER
           cp modules.tar.gz out/
           cp kver.txt out/
           cp boot-upstream.img out/
-          cd kernel && git rev-parse HEAD > ../out/kernel-commit.txt && cd ..
+          cp initramfs.cpio.gz out/
+          cp initramfs-root/bin/drmprobe initramfs-root/bin/eglprobe initramfs-root/bin/evprobe out/
+          (cd kernel && git rev-parse HEAD > ../out/kernel-commit.txt)
           echo "upstream tag: $TAG" > out/MANIFEST.txt
-          sha256sum out/* >> out/MANIFEST.txt 2>/dev/null || true
+          (cd out && sha256sum * >> MANIFEST.txt) || true
           cat out/MANIFEST.txt
           ls -la out/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sagit-upstream-${{ env.TAG }}
+          name: sagit-ch1-${{ env.TAG }}
           path: out/

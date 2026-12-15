@@ -32,9 +32,19 @@ static const char *ev_name(int type, int code)
         default: return "ABS";
         }
     }
-    if (type == EV_KEY && code == BTN_TOUCH)
-        return "BTN_TOUCH";
-    return "KEY";
+    if (type == EV_KEY) {
+        switch (code) {
+        case BTN_TOUCH: return "BTN_TOUCH";
+        case KEY_BACK: return "KEY_BACK";
+        case KEY_MENU: return "KEY_MENU";
+        case KEY_HOME: return "KEY_HOME";
+        case KEY_POWER: return "KEY_POWER";
+        case KEY_VOLUMEUP: return "KEY_VOLUMEUP";
+        case KEY_VOLUMEDOWN: return "KEY_VOLUMEDOWN";
+        default: return "KEY";
+        }
+    }
+    return "EV";
 }
 
 int main(int argc, char **argv)
@@ -104,10 +114,12 @@ int main(int argc, char **argv)
                 continue;
             struct input_event ev;
             while (read(fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
-                if (ev.type == EV_ABS ||
-                    (ev.type == EV_KEY && ev.code == BTN_TOUCH)) {
-                    printf("[%s] %s=%d\n", names[i],
-                           ev_name(ev.type, ev.code), ev.value);
+                if (ev.type == EV_ABS || ev.type == EV_KEY) {
+                    const char *n = ev_name(ev.type, ev.code);
+                    if (ev.type == EV_KEY && strcmp(n, "KEY") == 0)
+                        printf("[%s] KEY_%u=%d\n", names[i], ev.code, ev.value);
+                    else
+                        printf("[%s] %s=%d\n", names[i], n, ev.value);
                     fflush(stdout);
                 }
             }

@@ -316,6 +316,12 @@
 
 		rmi4-f1a@1a {
 			reg = <0x1a>;
+			/*
+			 * Verified on sagit hardware: bit 0 = right capacitive key (Back),
+			 * bit 1 = left capacitive key (Menu/Overview). Center Home is the
+			 * separate FPC1020/Goodix fingerprint sensor, not RMI4 F1A.
+			 */
+			linux,keycodes = <KEY_BACK KEY_MENU>;
 		};
 	};
 };

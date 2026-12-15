@@ -67,11 +67,19 @@ done
 # telnetd gives a network shell on 169.254.42.6:23 once host brings NCM up
 telnetd -l /bin/sh -p 23 2>/dev/null
 
-# Ensure JDI R63452 panel exits reset cleanly after bootloader splash handoff
-if [ -w /sys/class/graphics/fb0/blank ]; then
+# Ensure JDI R63452 panel exits reset cleanly after bootloader splash handoff.
+# Synaptics S3330 is In-Cell (shares gpio94 reset), so only cycle fb0/blank when
+# gpio94 is stuck low, and rebind rmi4_i2c afterwards so touch + F1A keys resume.
+if [ -w /sys/class/graphics/fb0/blank ] && ! grep -q 'gpio94.*out high' /sys/kernel/debug/gpio 2>/dev/null; then
   echo 4 > /sys/class/graphics/fb0/blank 2>/dev/null
   sleep 1
   echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
+  sleep 1
+  if [ -d /sys/bus/i2c/drivers/rmi4_i2c ]; then
+    echo 0-0020 > /sys/bus/i2c/drivers/rmi4_i2c/unbind 2>/dev/null
+    sleep 1
+    echo 0-0020 > /sys/bus/i2c/drivers/rmi4_i2c/bind 2>/dev/null
+  fi
 fi
 
 showinfo() {

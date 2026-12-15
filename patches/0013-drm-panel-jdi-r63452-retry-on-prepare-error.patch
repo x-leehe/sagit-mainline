@@ -1,0 +1,32 @@
+From: Xiaomi Mi 6 Mainline Ch1/Ch2 <sagit-mainline@local>
+Subject: [PATCH] drm/panel: jdi-fhd-r63452: retry panel init once on prepare failure
+
+On Xiaomi Mi 6 (sagit, MSM8998), the very first jdi_fhd_r63452_prepare()
+after bootloader continuous splash handoff can fail its initial LP DSI
+sequence and leave reset_gpio (GPIO94) asserted low until userspace cycles
+DPMS/blank off and back on.
+
+Retry the reset + jdi_fhd_r63452_on() sequence once on failure before
+asserting reset and returning the error.
+---
+diff --git a/drivers/gpu/drm/panel/panel-jdi-fhd-r63452.c b/drivers/gpu/drm/panel/panel-jdi-fhd-r63452.c
+index cbe354b..c781da4 100644
+--- a/drivers/gpu/drm/panel/panel-jdi-fhd-r63452.c
++++ b/drivers/gpu/drm/panel/panel-jdi-fhd-r63452.c
+@@ -108,8 +108,15 @@ static int jdi_fhd_r63452_prepare(struct drm_panel *panel)
+ 	jdi_fhd_r63452_reset(ctx);
+ 
+ 	ret = jdi_fhd_r63452_on(ctx);
+-	if (ret < 0)
++	if (ret < 0) {
++		dev_warn(&ctx->dsi->dev, "initial panel on failed (%d), retrying after reset\n", ret);
+ 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++		msleep(20);
++		jdi_fhd_r63452_reset(ctx);
++		ret = jdi_fhd_r63452_on(ctx);
++		if (ret < 0)
++			gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	}
+ 
+ 	return ret;
+ }

@@ -20,31 +20,27 @@ export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 export LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri
 echo "<6>sagit-ch1: init start" > /dev/kmsg
 
-# --- USB gadget: ACM (ttyGS0 serial shell) + RNDIS (usb0, 172.16.42.1) ---
+# --- USB gadget: ACM (ttyGS0 serial shell) + NCM (usb0, 169.254.42.6/16) ---
+# NCM binds natively to Windows 11 inbox UsbNcm Host Device (unlike RNDIS),
+# and link-local 169.254.42.6/16 needs zero host DHCP/admin IP configuration.
 G=/sys/kernel/config/usb_gadget/mi6
 mkdir -p "$G"
 echo 0x1d6b > "$G/idVendor"
-echo 0x0104 > "$G/idProduct"
+echo 0x0105 > "$G/idProduct"
 echo 0x0200 > "$G/bcdUSB"
 mkdir -p "$G/strings/0x409"
 echo "mi6-ch1-001" > "$G/strings/0x409/serialnumber"
 echo "Xiaomi" > "$G/strings/0x409/manufacturer"
-echo "Mi 6 Mainline Ch1 PoC" > "$G/strings/0x409/product"
+echo "Mi 6 Mainline PoC" > "$G/strings/0x409/product"
 mkdir -p "$G/configs/c.1/strings/0x409"
-echo "ACM+RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+echo "ACM+NCM" > "$G/configs/c.1/strings/0x409/configuration"
 echo 500 > "$G/configs/c.1/MaxPower"
 mkdir -p "$G/functions/acm.usb0"
-mkdir -p "$G/functions/rndis.usb0"
-echo "02:06:00:00:00:03" > "$G/functions/rndis.usb0/dev_addr"
-echo "02:06:00:00:00:04" > "$G/functions/rndis.usb0/host_addr"
+mkdir -p "$G/functions/ncm.usb0"
+echo "02:06:00:00:00:01" > "$G/functions/ncm.usb0/dev_addr"
+echo "02:06:00:00:00:02" > "$G/functions/ncm.usb0/host_addr"
 ln -sf "$G/functions/acm.usb0" "$G/configs/c.1/acm.usb0"
-ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/rndis.usb0"
-echo RNDIS > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" 2>/dev/null
-echo 5162001 > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" 2>/dev/null
-echo 1 > "$G/os_desc/use"
-echo 0xcd > "$G/os_desc/b_vendor_code"
-echo MSFT100 > "$G/os_desc/qw_sign"
-ln -sf "$G/configs/c.1" "$G/os_desc/c.1"
+ln -sf "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
 
 i=0
 UDC=""
@@ -65,15 +61,18 @@ sleep 2
 ifconfig lo 127.0.0.1 up 2>/dev/null
 for ifc in usb0 usb1; do
   if [ -d "/sys/class/net/$ifc" ]; then
-    ifconfig "$ifc" 172.16.42.1 netmask 255.255.255.0 up
+    ifconfig "$ifc" 169.254.42.6 netmask 255.255.0.0 up
   fi
 done
-# DHCP server for the RNDIS side (Windows gets 172.16.42.2-10, gateway .1)
-if [ -f /etc/udhcpd.conf ]; then
-  udhcpd /etc/udhcpd.conf 2>/dev/null
-fi
-# telnetd gives a network shell on 172.16.42.1:23 after the host brings usb0 up
+# telnetd gives a network shell on 169.254.42.6:23 once host brings NCM up
 telnetd -l /bin/sh -p 23 2>/dev/null
+
+# Ensure JDI R63452 panel exits reset cleanly after bootloader splash handoff
+if [ -w /sys/class/graphics/fb0/blank ]; then
+  echo 4 > /sys/class/graphics/fb0/blank 2>/dev/null
+  sleep 1
+  echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
+fi
 
 showinfo() {
   echo "=== Xiaomi Mi 6 (sagit) mainline chapter-1 initramfs ==="

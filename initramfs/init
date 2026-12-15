@@ -9,9 +9,10 @@ mkdir -p /dev/pts /dev/shm /tmp /run
 mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /tmp
 mount -t tmpfs tmpfs /run
-mkdir -p /sys/kernel/config /sys/kernel/debug
+mkdir -p /sys/kernel/config /sys/kernel/debug /sys/fs/pstore
 mount -t configfs configfs /sys/kernel/config 2>/dev/null
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
 export TERM=vt100
 export PS1='sagit-ch1# '
 export EGL_PLATFORM=surfaceless
@@ -83,7 +84,7 @@ showinfo() {
   ls /dev/input 2>/dev/null || echo "  (none)"
   echo "net:"
   ls /sys/class/net 2>/dev/null
-  echo "cmds: drmprobe [secs] | eglprobe | evprobe [-w secs] | dmesg | tail"
+  echo "cmds: drmprobe [secs] | eglprobe | evprobe [-w secs] | reboot-fastboot | dmesg"
   echo
 }
 
@@ -115,7 +116,7 @@ while true; do
   if [ -c /dev/ttyGS0 ]; then
     showinfo > /dev/ttyGS0 2>&1
     cat /tmp/autotest.log > /dev/ttyGS0 2>/dev/null
-    cttyhack /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1
+    /bin/sh -i < /dev/ttyGS0 > /dev/ttyGS0 2>&1
   fi
   sleep 1
 done

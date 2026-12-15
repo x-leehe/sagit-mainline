@@ -127,14 +127,14 @@
 			no-map;
 		};
 
-		/* For getting crash logs using Android downstream kernels */
-		ramoops@ac000000 {
+		/* Aligned with stock TWRP & LineageOS 24 ramoops region (0xb0000000, 2 MiB) */
+		ramoops@b0000000 {
 			compatible = "ramoops";
-			reg = <0x0 0xac000000 0x0 0x200000>;
-			console-size = <0x80000>;
-			pmsg-size = <0x40000>;
-			record-size = <0x8000>;
-			ftrace-size = <0x20000>;
+			reg = <0x0 0xb0000000 0x0 0x200000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x100000>;
+			pmsg-size = <0x80000>;
 		};
 
 		/*

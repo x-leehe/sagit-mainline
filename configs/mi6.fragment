@@ -168,9 +168,9 @@ CONFIG_RMI4_F11=y
 # Qualcomm APSS watchdog: without a built-in driver the bootloader-armed
 # watchdog resets the phone a few seconds into an initramfs boot.
 CONFIG_QCOM_WDT=y
-# 禁用 u_serial 内核 printk 控制台以避免 RCU/workqueue 死锁；/dev/ttyGS0 由 g_serial + serial-getty 提供
+# 禁用内置 g_serial，否则会在内核早期抢占唯一 UDC (a800000.usb) 导致 configfs ACM+RNDIS 报 -EBUSY
 # CONFIG_U_SERIAL_CONSOLE is not set
-CONFIG_USB_G_SERIAL=y
+# CONFIG_USB_G_SERIAL is not set
 
 # 完整蓝牙协议栈与 HID / A2DP / BNEP 支持 (WCN3990 BLE / Classic / RFCOMM / BNEP / UHID)
 CONFIG_BT_LE=y

@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
             flex bison bc libssl-dev libelf-dev cpio \
-            build-essential dwarves zstd \
+            build-essential dwarves zstd xz-utils \
             libdrm-dev libegl-dev libgles-dev
 
       - name: Clone upstream stable at tag
@@ -51,28 +51,38 @@ jobs:
           curl -fL -o kernel/arch/arm64/configs/sagit_defconfig \
             https://raw.githubusercontent.com/ilertnost/kernel_xiaomi_msm8998-mainline/master/arch/arm64/configs/sagit_defconfig
           wc -l kernel/arch/arm64/configs/sagit_defconfig
-          # bring the device fixes: clone ilertnost (blobless, for history) and
-          # cherry-pick the driver commits onto the stable tag; replace the dts wholesale
+          # Apply curated ilertnost display/GPU/WLED/GDSC fixes via format-patch + patch
+          # (previous git cherry-pick silently failed on every commit because ../ilertnost
+          # objects were never fetched into ../kernel). Fail hard if any required fix fails.
           git clone --filter=blob:none \
             https://github.com/ilertnost/kernel_xiaomi_msm8998-mainline ilertnost
-          cd ilertnost
-          git fetch -q --filter=blob:none https://github.com/gregkh/linux refs/tags/v7.2.11:refs/tags/v7.2.11 || true
-          cd ../kernel
-          IL=$(cd ../ilertnost && git rev-parse HEAD)
-          # cherry-pick non-dts device driver fixes (cpufreq/clk/ath10k/drm/sound),
-          # tolerating conflicts (report and skip)
-          for C in $(git -C ../ilertnost log --format='%h' --no-patch \
-              v7.2.11..$IL -- drivers/ sound/ net/wireless/ 2>/dev/null | tac); do
-            if git cherry-pick -x --keep-redundant-commits $C >/dev/null 2>&1; then
-              echo "picked $C"
+          cd kernel
+          IL_COMMITS="
+            77843251b06e
+            f9433ce76e95
+            4c183a0077e1
+            30ad4e86d534
+            9cf28c32659d
+            e40d861b5317
+            d7f34f7587ce
+            551221d0156f
+            dc83b5ca9473
+            ea08c09791cd
+          "
+          APPLIED=0
+          for C in $IL_COMMITS; do
+            SUBJ=$(git -C ../ilertnost log -1 --format=%s "$C")
+            echo "Applying ilertnost $C: $SUBJ"
+            if git -C ../ilertnost format-patch -1 --stdout "$C" | patch -p1 --forward --batch; then
+              APPLIED=$((APPLIED + 1))
             else
-              echo "CONFLICT-SKIP: $C $(git -C ../ilertnost log -1 --format=%s $C | head -c 60)"
-              git cherry-pick --abort 2>/dev/null || git reset --hard HEAD >/dev/null 2>&1 || true
+              echo "FATAL: failed to apply ilertnost commit $C ($SUBJ)" >&2
+              exit 1
             fi
           done
-          git log --oneline -15 | head -15
+          echo "Successfully applied $APPLIED ilertnost fixes"
 
-          # Install comprehensive sagit DTS AFTER cherry-picks so it is never reverted by git reset --hard
+          # Install comprehensive sagit DTS
           if [ -f ../dts/msm8998-xiaomi-sagit.dts ]; then
             echo "Installing comprehensive sagit DTS (GPU, MDSS, battery, remoteprocs)..."
             cp ../dts/msm8998-xiaomi-sagit.dts arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dts
@@ -82,11 +92,14 @@ jobs:
                arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dts
           fi
 
-          # Apply sagit kernel patches AFTER cherry-picks so they are not reverted by git reset --hard
+          # Apply sagit kernel patches (fail hard on unexpected error)
           for P in ../patches/*.patch; do
             if [ -f "$P" ]; then
               echo "Applying $P..."
-              git apply "$P" || patch -p1 < "$P" || echo "WARN: failed to apply $P"
+              git apply "$P" || patch -p1 --forward --batch < "$P" || {
+                echo "FATAL: failed to apply $P" >&2
+                exit 1
+              }
             fi
           done
 
@@ -98,12 +111,16 @@ jobs:
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           echo "--- selected config ---"
           grep -E 'CONFIG_DRM_MSM=|CONFIG_DRM_PANEL_JDI_R63452=|CONFIG_BACKLIGHT_QCOM_WLED=|CONFIG_RMI4_|CONFIG_USB_CONFIGFS_ACM=|CONFIG_USB_DWC3_QCOM=|CONFIG_QCOM_OCMEM=|CONFIG_PHY_QCOM_QMP=|CONFIG_QCOM_LLCC=|CONFIG_DRM_SIMPLEDRM=|CONFIG_QCOM_WDT=|CONFIG_BACKLIGHT_CLASS_DEVICE=|CONFIG_DRM_GEM_DMA_HELPER=|CONFIG_DRM_EXEC=|CONFIG_DRM_GPUVM=|CONFIG_DRM_SCHED=|CONFIG_QCOM_MDT_LOADER=|CONFIG_QCOM_PAS=' .config || true
-          for sym in DRM_MSM DRM_PANEL_JDI_R63452 BACKLIGHT_QCOM_WLED BACKLIGHT_CLASS_DEVICE DRM_EXEC DRM_GPUVM DRM_SCHED QCOM_MDT_LOADER QCOM_PAS QCOM_LLCC QCOM_WDT RMI4_I2C RMI4_F12 RMI4_F1A; do
+          for sym in DRM_MSM DRM_PANEL_JDI_R63452 BACKLIGHT_QCOM_WLED BACKLIGHT_CLASS_DEVICE DRM_EXEC DRM_GPUVM DRM_SCHED QCOM_MDT_LOADER QCOM_PAS QCOM_LLCC QCOM_WDT RMI4_I2C RMI4_F12 RMI4_F1A PSTORE_RAM RD_XZ POWER_RESET_QCOM_PON; do
             if ! grep -q "^CONFIG_${sym}=y$" .config; then
               echo "FATAL: CONFIG_${sym} is not =y in final .config" >&2
               exit 1
             fi
           done
+          if grep -q "^CONFIG_USB_G_SERIAL=y$" .config; then
+            echo "FATAL: CONFIG_USB_G_SERIAL=y hijacks UDC from configfs gadget" >&2
+            exit 1
+          fi
 
       - name: Build kernel, DTBs, modules
         run: |
@@ -113,9 +130,14 @@ jobs:
           echo "KVER=$KVER" > ../kver.txt
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=../modules modules_install
           tar -czf ../modules.tar.gz -C ../modules lib
-          gzip -9 -c arch/arm64/boot/Image > Image.gz
+          gzip -n -9 -c arch/arm64/boot/Image > Image.gz
           cat Image.gz arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dtb > Image.gz-dtb
           ls -la arch/arm64/boot/Image Image.gz-dtb arch/arm64/boot/dts/qcom/msm8998-xiaomi-sagit.dtb
+          IMG_SZ=$(stat -c%s arch/arm64/boot/Image)
+          if [ "$IMG_SZ" -ge 51904512 ]; then
+            echo "FATAL: uncompressed Image ($IMG_SZ B) exceeds ABL 49.5 MiB (0x3180000) buffer" >&2
+            exit 1
+          fi
 
       - name: Fetch firmware (pmOS APKs)
         run: |
@@ -414,17 +436,41 @@ jobs:
           aarch64-linux-gnu-gcc $CF -DEGL_NO_X11 -o initramfs-root/bin/drmprobe probes/drmprobe.c -l:libdrm.so.2
           aarch64-linux-gnu-gcc $CF -DEGL_NO_X11 -o initramfs-root/bin/eglprobe probes/eglprobe.c -l:libEGL.so.1 -l:libGLESv2.so.2
           aarch64-linux-gnu-gcc -O2 -Wall -static -o initramfs-root/bin/evprobe probes/evprobe.c
-          file initramfs-root/bin/drmprobe initramfs-root/bin/eglprobe initramfs-root/bin/evprobe
+          aarch64-linux-gnu-gcc -O2 -Wall -static -o initramfs-root/bin/reboot-fastboot probes/reboot_fastboot.c
+          file initramfs-root/bin/drmprobe initramfs-root/bin/eglprobe initramfs-root/bin/evprobe initramfs-root/bin/reboot-fastboot
 
-          # --- init + pack cpio ---
+          # --- init + slim + pack crc32 xz cpio (must stay < 36 MiB ABL ramdisk limit 0x2400000) ---
           cp initramfs/init initramfs-root/init
           chmod +x initramfs-root/init
           cp -r initramfs/etc/. initramfs-root/etc/ 2>/dev/null || true
           for cmd in udhcpd; do
             ln -sf busybox "initramfs-root/bin/$cmd" 2>/dev/null || true
           done
-          (cd initramfs-root && find . -print0 | cpio --null -ov -H newc 2>/dev/null) | gzip -9 > initramfs.cpio.gz
-          ls -la initramfs.cpio.gz
+          rm -rf initramfs-root/usr/lib/aarch64-linux-gnu/gconv \
+                 initramfs-root/usr/share/doc initramfs-root/usr/share/man \
+                 initramfs-root/usr/share/locale initramfs-root/usr/share/lintian \
+                 initramfs-root/usr/share/bug initramfs-root/usr/share/common-licenses \
+                 initramfs-root/usr/share/info initramfs-root/usr/share/i18n \
+                 initramfs-root/usr/share/zoneinfo initramfs-root/usr/share/terminfo \
+                 initramfs-root/usr/share/X11 initramfs-root/usr/share/pkgconfig
+          # Keep only GPU + ath10k firmware in the PoC initramfs
+          find initramfs-root/lib/firmware -type f \
+            ! -path 'initramfs-root/lib/firmware/ath10k/*' \
+            ! -path 'initramfs-root/lib/firmware/qcom/a530_pfp.fw' \
+            ! -path 'initramfs-root/lib/firmware/qcom/a530_pm4.fw' \
+            ! -path 'initramfs-root/lib/firmware/qcom/a530v3_gpmu.fw2' \
+            ! -path 'initramfs-root/lib/firmware/qcom/a540_gpmu.fw2' \
+            ! -path 'initramfs-root/lib/firmware/qcom/msm8998/xiaomi/a540_zap.mbn' \
+            -delete
+          find initramfs-root/lib/firmware -type d -empty -delete
+          (cd initramfs-root && find . -print0 | cpio --null -ov -H newc 2>/dev/null) \
+            | xz --check=crc32 -9 -T0 > initramfs.cpio.xz
+          ls -la initramfs.cpio.xz
+          RD_SZ=$(stat -c%s initramfs.cpio.xz)
+          if [ "$RD_SZ" -ge 37748736 ]; then
+            echo "FATAL: initramfs.cpio.xz ($RD_SZ B) exceeds ABL 36 MiB (0x2400000) ramdisk limit" >&2
+            exit 1
+          fi
           ls -la initramfs-root/bin | head -40
 
       - name: Pack boot-upstream.img
@@ -433,14 +479,14 @@ jobs:
             || git clone --depth 1 https://github.com/LineageOS/android_system_tools_mkbootimg mkbootimg-repo
           python3 mkbootimg-repo/mkbootimg.py \
             --kernel kernel/Image.gz-dtb \
-            --ramdisk initramfs.cpio.gz \
+            --ramdisk initramfs.cpio.xz \
             --base 0 --pagesize 4096 \
             --kernel_offset 0x8000 \
-            --ramdisk_offset 0x4000000 \
+            --ramdisk_offset 0x1000000 \
             --second_offset 0xf00000 \
             --tags_offset 0x100 \
             --board sagit \
-            --cmdline "clk_ignore_unused pd_ignore_unused console=tty1 msm.separate_gpu_kms=1 loglevel=7" \
+            --cmdline "clk_ignore_unused pd_ignore_unused console=tty1 msm.separate_gpu_kms=1 loglevel=7 panic=10 pstore.backend=ramoops" \
             --output boot-upstream.img
           python3 - <<'PYEOF'
           import struct
@@ -448,8 +494,8 @@ jobs:
           d[28:32] = (0xf00000).to_bytes(4, 'little')
           open('boot-upstream.img','wb').write(bytes(d))
           ks,ka,rs,ra,ss,sa,ta,ps,_,_ = struct.unpack('<10I', d[8:48])
-          assert (ka,ra,sa,ta,ps) == (0x8000,0x4000000,0xf00000,0x100,4096), 'header mismatch'
-          print('boot-upstream.img ok: kernel %d@0x8000 ramdisk %d@0x4000000' % (ks, rs))
+          assert (ka,ra,sa,ta,ps) == (0x8000,0x1000000,0xf00000,0x100,4096), 'header mismatch'
+          print('boot-upstream.img ok: kernel %d@0x8000 ramdisk %d@0x1000000 total=%d' % (ks, rs, len(d)))
           PYEOF
           ls -la boot-upstream.img
 
@@ -464,8 +510,8 @@ jobs:
           cp modules.tar.gz out/
           cp kver.txt out/
           cp boot-upstream.img out/
-          cp initramfs.cpio.gz out/
-          cp initramfs-root/bin/drmprobe initramfs-root/bin/eglprobe initramfs-root/bin/evprobe out/
+          cp initramfs.cpio.xz out/
+          cp initramfs-root/bin/drmprobe initramfs-root/bin/eglprobe initramfs-root/bin/evprobe initramfs-root/bin/reboot-fastboot out/
           (cd kernel && git rev-parse HEAD > ../out/kernel-commit.txt)
           echo "upstream tag: $TAG" > out/MANIFEST.txt
           (cd out && sha256sum * >> MANIFEST.txt) || true

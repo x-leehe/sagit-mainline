@@ -81,6 +81,29 @@ jobs:
           done
           echo "Successfully applied $APPLIED ilertnost fixes"
 
+          # Import ilertnost's validated MSM8998 OSM (2.304 GHz big cores) + CPR3 stack.
+          # Baseline qcom-cpufreq-hw.c and msm8998.dtsi are identical between 7.2.11 and 7.3.5.
+          echo "Installing ilertnost MSM8998 OSM/CPR3 files..."
+          cp ../ilertnost/arch/arm64/boot/dts/qcom/msm8998.dtsi arch/arm64/boot/dts/qcom/msm8998.dtsi
+          cp ../ilertnost/drivers/cpufreq/qcom-cpufreq-hw.c drivers/cpufreq/qcom-cpufreq-hw.c
+          cp ../ilertnost/drivers/soc/qcom/cpr-common.c drivers/soc/qcom/cpr-common.c
+          cp ../ilertnost/drivers/soc/qcom/cpr-common.h drivers/soc/qcom/cpr-common.h
+          cp ../ilertnost/drivers/soc/qcom/cpr3.c drivers/soc/qcom/cpr3.c
+          cp ../ilertnost/include/soc/qcom/cpr.h include/soc/qcom/cpr.h
+
+          # Import NXP/Goodix TFA98xx CoolFlux DSP driver (pinned v6.7.14) and patch for Linux 7.3.5
+          echo "Installing NXP TFA98xx CoolFlux DSP driver..."
+          git clone https://github.com/msm8916-mainline/linux-downstream-tfa98xx ../tfa98xx-src
+          git -C ../tfa98xx-src checkout d2cd12931f
+          git -C ../tfa98xx-src apply --ignore-whitespace "$PWD/../patches/extra/tfa98xx-linux-7.3.patch"
+          mkdir -p sound/soc/codecs/tfa98xx
+          cp -r ../tfa98xx-src/src ../tfa98xx-src/inc sound/soc/codecs/tfa98xx/
+          printf '%s\n' \
+            'ccflags-y += -I$(src)/inc -DTFA98XX_GIT_VERSIONS=\"v6.7.14\" -Wno-unused-variable -Wno-unused-function -Wno-misleading-indentation -Wno-format -Wno-missing-prototypes -Wno-missing-declarations' \
+            'obj-$(CONFIG_SND_SOC_TFA98XX) := snd-soc-tfa98xx.o' \
+            'snd-soc-tfa98xx-objs := src/tfa98xx.o src/tfa_container.o src/tfa_dsp.o src/tfa_init.o' \
+            > sound/soc/codecs/tfa98xx/Makefile
+
           # Install comprehensive sagit DTS
           if [ -f ../dts/msm8998-xiaomi-sagit.dts ]; then
             echo "Installing comprehensive sagit DTS (GPU, MDSS, battery, remoteprocs)..."
@@ -110,9 +133,15 @@ jobs:
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           echo "--- selected config ---"
           grep -E 'CONFIG_DRM_MSM=|CONFIG_DRM_PANEL_JDI_R63452=|CONFIG_BACKLIGHT_QCOM_WLED=|CONFIG_RMI4_|CONFIG_USB_CONFIGFS_ACM=|CONFIG_USB_DWC3_QCOM=|CONFIG_QCOM_OCMEM=|CONFIG_PHY_QCOM_QMP=|CONFIG_QCOM_LLCC=|CONFIG_DRM_SIMPLEDRM=|CONFIG_QCOM_WDT=|CONFIG_BACKLIGHT_CLASS_DEVICE=|CONFIG_DRM_GEM_DMA_HELPER=|CONFIG_DRM_EXEC=|CONFIG_DRM_GPUVM=|CONFIG_DRM_SCHED=|CONFIG_QCOM_MDT_LOADER=|CONFIG_QCOM_PAS=' .config || true
-          for sym in DRM_MSM DRM_PANEL_JDI_R63452 BACKLIGHT_QCOM_WLED BACKLIGHT_CLASS_DEVICE DRM_EXEC DRM_GPUVM DRM_SCHED QCOM_MDT_LOADER QCOM_PAS QCOM_LLCC QCOM_WDT RMI4_I2C RMI4_F12 RMI4_F1A PSTORE_RAM RD_XZ POWER_RESET_QCOM_PON USB_CONFIGFS_NCM; do
+          for sym in DRM_MSM DRM_PANEL_JDI_R63452 BACKLIGHT_QCOM_WLED BACKLIGHT_CLASS_DEVICE DRM_EXEC DRM_GPUVM DRM_SCHED QCOM_MDT_LOADER QCOM_PAS QCOM_LLCC QCOM_WDT RMI4_I2C RMI4_F12 RMI4_F1A PSTORE_RAM RD_XZ POWER_RESET_QCOM_PON USB_CONFIGFS_NCM ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_LANDLOCK ARM_QCOM_CPUFREQ_HW QCOM_CPR3; do
             if ! grep -q "^CONFIG_${sym}=y$" .config; then
               echo "FATAL: CONFIG_${sym} is not =y in final .config" >&2
+              exit 1
+            fi
+          done
+          for sym in SND_SOC_TFA98XX INPUT_QCOM_SPMI_HAPTICS LEDS_QCOM_LPG LEDS_QCOM_FLASH VIDEO_QCOM_VENUS IR_SPI ZRAM EROFS_FS; do
+            if ! grep -q "^CONFIG_${sym}=m$" .config; then
+              echo "FATAL: CONFIG_${sym} is not =m in final .config" >&2
               exit 1
             fi
           done

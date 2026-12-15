@@ -1,0 +1,44 @@
+From: sagit-mainline <sagit@local>
+Subject: [PATCH] ASoC: codecs: wire NXP TFA98xx CoolFlux DSP driver into Kconfig and Makefile
+
+Add SND_SOC_TFA98XX Kconfig/Makefile entries for the in-tree
+sound/soc/codecs/tfa98xx/ CoolFlux DSP driver (supporting TFA9888 with
+stock tfa98xx.cnt container firmware).
+
+Signed-off-by: sagit-mainline <sagit@local>
+---
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index 9414d37..ba7031c 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2317,6 +2317,18 @@ config SND_SOC_TFA989X
+ 	  Note that the driver currently bypasses the built-in "CoolFlux DSP"
+ 	  and does not support (hardware) volume control.
+ 
++config SND_SOC_TFA98XX
++	tristate "NXP/Goodix TFA98xx CoolFlux DSP smart amplifiers"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Enable support for NXP/Goodix TFA98xx (including TFA9888) smart
++	  amplifiers with full CoolFlux DSP container firmware (tfa98xx.cnt)
++	  loading, Dirac/EQ profiles, and speaker thermal/excursion protection.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called snd-soc-tfa98xx.
++
+ config SND_SOC_TLV320ADC3XXX
+ 	tristate "Texas Instruments TLV320ADC3001/3101 audio ADC"
+ 	depends on I2C
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index bfe913d..a7a7cf1 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -779,6 +779,7 @@ obj-$(CONFIG_SND_SOC_TAS2770) += snd-soc-tas2770.o
+ obj-$(CONFIG_SND_SOC_TFA9879)	+= snd-soc-tfa9879.o
+ obj-$(CONFIG_SND_SOC_TFA9888)	+= snd-soc-tfa9888.o
+ obj-$(CONFIG_SND_SOC_TFA989X)	+= snd-soc-tfa989x.o
++obj-$(CONFIG_SND_SOC_TFA98XX)	+= tfa98xx/
+ obj-$(CONFIG_SND_SOC_TLV320ADC3XXX)	+= snd-soc-tlv320adc3xxx.o
+ obj-$(CONFIG_SND_SOC_TLV320AIC23)	+= snd-soc-tlv320aic23.o
+ obj-$(CONFIG_SND_SOC_TLV320AIC23_I2C)	+= snd-soc-tlv320aic23-i2c.o

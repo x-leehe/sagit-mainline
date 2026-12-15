@@ -1,0 +1,33 @@
+From: sagit-mainline <sagit@local>
+Subject: [PATCH] soc: qcom: pd-mapper: add ADSP and SLPI protection domains for MSM8998
+
+Xiaomi Mi 6 (MSM8998) ships adspr.jsn/adspua.jsn (qmi_instance_id=74,
+providing avs/audio on msm/adsp/audio_pd) and slpir.jsn/slpius.jsn
+(qmi_instance_id=90, msm/slpi/root_pd and msm/slpi/sensor_pd).
+
+Add the corresponding standard domain entries to msm8998_domains[] so
+in-kernel qcom_pd_mapper resolves avs/audio and SLPI sensor services
+instead of returning -ENXIO (-6) during ADSP APR and SLIMbus bring-up.
+
+Signed-off-by: sagit-mainline <sagit@local>
+---
+ drivers/soc/qcom/qcom_pd_mapper.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
+index 111111111111..222222222222 100644
+--- a/drivers/soc/qcom/qcom_pd_mapper.c
++++ b/drivers/soc/qcom/qcom_pd_mapper.c
+@@ -409,6 +409,10 @@ static const struct qcom_pdm_domain_data *msm8996_domains[] = {
+ };
+ 
+ static const struct qcom_pdm_domain_data *msm8998_domains[] = {
++	&adsp_audio_pd,
++	&adsp_root_pd,
++	&slpi_root_pd,
++	&slpi_sensor_pd,
+ 	&mpss_root_pd,
+ 	&mpss_wlan_pd,
+ 	NULL,
+-- 
+2.43.0

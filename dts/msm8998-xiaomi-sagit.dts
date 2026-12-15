@@ -15,6 +15,7 @@
 #include "pmi8998.dtsi"
 #include <dt-bindings/clock/qcom,rpmcc.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/input/qcom,spmi-haptics.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/soc/qcom,apr.h>
@@ -948,6 +949,66 @@
 	labibb {
 		status = "okay";
 	};
+
+	pmi8998_haptics: haptics@c000 {
+		compatible = "qcom,spmi-haptics";
+		reg = <0xc000>;
+		interrupts = <0x3 0xc0 0x0 IRQ_TYPE_EDGE_BOTH>,
+			     <0x3 0xc0 0x1 IRQ_TYPE_EDGE_BOTH>;
+		interrupt-names = "short", "play";
+		qcom,actuator-type = <HAP_TYPE_LRA>;
+		qcom,wave-shape = <HAP_WAVE_SINE>;
+		qcom,play-mode = <HAP_PLAY_BUFFER>;
+		qcom,wave-play-rate-us = <5000>;
+		qcom,brake-pattern = /bits/ 8 <0x03 0x02 0x00 0x00>;
+		status = "okay";
+	};
+};
+
+&pmi8998_lpg {
+	status = "okay";
+
+	led@3 {
+		reg = <3>;
+		color = <LED_COLOR_ID_WHITE>;
+		function = LED_FUNCTION_KBD_BACKLIGHT;
+		function-enumerator = <0>;
+	};
+
+	led@4 {
+		reg = <4>;
+		color = <LED_COLOR_ID_WHITE>;
+		function = LED_FUNCTION_KBD_BACKLIGHT;
+		function-enumerator = <1>;
+	};
+
+	led@5 {
+		reg = <5>;
+		color = <LED_COLOR_ID_WHITE>;
+		function = LED_FUNCTION_STATUS;
+	};
+};
+
+&pmi8998_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>;
+		led-max-microamp = <200000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+
+	led-1 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_YELLOW>;
+		led-sources = <2>;
+		led-max-microamp = <200000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
 };
 
 &ibb {
@@ -1036,6 +1097,26 @@
  */
 &pm8005_s1 {
 	regulator-min-microvolt = <988000>;
+};
+
+&apc_cprh {
+	status = "okay";
+};
+
+&venus {
+	firmware-name = "qcom/msm8998/xiaomi/venus.mbn";
+	status = "okay";
+};
+
+&blsp1_spi2 {
+	status = "okay";
+
+	irled@0 {
+		compatible = "ir-spi-led";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		duty-cycle = /bits/ 8 <30>;
+	};
 };
 
 /* PMI8998 Fuel Gauge & Charger integration */

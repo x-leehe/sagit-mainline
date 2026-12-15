@@ -1,0 +1,37 @@
+From: Xiaomi Mi 6 Mainline Ch1 PoC <sagit-mainline@local>
+Subject: [PATCH] backlight: qcom-wled: apply CABC config on early return in wled4_setup()
+
+On Xiaomi Mi 6 (sagit, PMI8998 WLED4 + JDI FHD R63452 panel), the bootloader
+leaves WLED4_SINK_REG_CURR_SINK (0xd946) = 0x30 (strings 0 and 1 enabled) and
+WLED4_SINK_REG_STR_CABC(0/1) (0xd956/0xd966) = 0x80 (CABC enabled).
+
+When DT sets qcom,enabled-strings = <0 1>, sink_cfg == sink_en and
+wled4_setup() returns early before calling wled4_cabc_config(wled, cfg.cabc).
+Once panel-jdi-fhd-r63452 initializes the panel and turns off its CABC PWM
+output, both WLED strings modulate to 0% duty, causing the PMI8998 boost
+converter to trip OVP continuously (~180 IRQs/s, 0xd808 = 0x02) and leaving
+the backlight completely dark.
+
+Always apply wled4_cabc_config(wled, wled->cfg.cabc) before taking the
+sink_cfg == sink_en early return so DT-configured CABC state is honored.
+---
+ drivers/video/backlight/qcom-wled.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/video/backlight/qcom-wled.c b/drivers/video/backlight/qcom-wled.c
+index 1111111..2222222 100644
+--- a/drivers/video/backlight/qcom-wled.c
++++ b/drivers/video/backlight/qcom-wled.c
+@@ -1007,6 +1007,10 @@ static int wled4_setup(struct wled *wled)
+ 	}
+ 
+ 	if (sink_cfg == sink_en) {
++		rc = wled4_cabc_config(wled, wled->cfg.cabc);
++		if (rc < 0)
++			return rc;
++
+ 		rc = wled_auto_detection_at_init(wled);
+ 		return rc;
+ 	}
+-- 
+2.43.0

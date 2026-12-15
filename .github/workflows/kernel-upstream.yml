@@ -328,6 +328,24 @@ jobs:
             "pool/main/m/mesa/libegl-mesa0_24.0.5-1ubuntu1_arm64.deb",
             "pool/main/m/mesa/libgl1-mesa-dri_24.0.5-1ubuntu1_arm64.deb",
             "pool/main/l/llvm-toolchain-17/libllvm17t64_17.0.6-9ubuntu1_arm64.deb",
+            "pool/main/libx/libx11/libx11-xcb1_1.8.7-1build1_arm64.deb",
+            "pool/main/libx/libxcb/libxcb1_1.15-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxcb/libxcb-dri2-0_1.15-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxcb/libxcb-dri3-0_1.15-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxcb/libxcb-present0_1.15-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxcb/libxcb-randr0_1.15-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxcb/libxcb-sync1_1.15-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxcb/libxcb-xfixes0_1.15-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxshmfence/libxshmfence1_1.3-1build5_arm64.deb",
+            "pool/main/libx/libxau/libxau6_1.0.9-1build6_arm64.deb",
+            "pool/main/libx/libxdmcp/libxdmcp6_1.1.3-0ubuntu6_arm64.deb",
+            "pool/main/l/lm-sensors/libsensors5_3.6.0-9build1_arm64.deb",
+            "pool/main/e/elfutils/libelf1t64_0.190-1.1build4_arm64.deb",
+            "pool/main/libe/libedit/libedit2_3.1-20230828-1build1_arm64.deb",
+            "pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2_arm64.deb",
+            "pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3_arm64.deb",
+            "pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1_arm64.deb",
+            "pool/main/i/icu/libicu74_74.2-1ubuntu3_arm64.deb",
           ]
           MIRRORS = [
             "http://ports.ubuntu.com/ubuntu-ports",
@@ -451,7 +469,79 @@ jobs:
                  initramfs-root/usr/share/bug initramfs-root/usr/share/common-licenses \
                  initramfs-root/usr/share/info initramfs-root/usr/share/i18n \
                  initramfs-root/usr/share/zoneinfo initramfs-root/usr/share/terminfo \
-                 initramfs-root/usr/share/X11 initramfs-root/usr/share/pkgconfig
+                 initramfs-root/usr/share/X11 initramfs-root/usr/share/pkgconfig \
+                 initramfs-root/usr/lib/aarch64-linux-gnu/libicui18n.so* \
+                 initramfs-root/usr/lib/aarch64-linux-gnu/libicuio.so* \
+                 initramfs-root/usr/lib/aarch64-linux-gnu/libicutest.so* \
+                 initramfs-root/usr/lib/aarch64-linux-gnu/libicutu.so* \
+                 initramfs-root/usr/lib/aarch64-linux-gnu/libtic.so*
+          # Shrink 29.4 MiB ICU locale payload in libicudata.so.74.2 to a valid empty
+          # ICU CommonData header so initramfs.cpio.xz stays well below ABL's 36 MiB cap.
+          python3 - <<'PYICU'
+          import glob, struct
+          for p in glob.glob("initramfs-root/usr/lib/aarch64-linux-gnu/libicudata.so.74.*"):
+              d = bytearray(open(p, "rb").read())
+              e_shoff = struct.unpack_from("<Q", d, 40)[0]
+              e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", d, 58)
+              shstr_off = struct.unpack_from("<Q", d, e_shoff + e_shstrndx * e_shentsize + 24)[0]
+              for i in range(e_shnum):
+                  off = e_shoff + i * e_shentsize
+                  sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link = struct.unpack_from("<IIQQQQI", d, off)
+                  name = d[shstr_off + sh_name : d.find(b"\0", shstr_off + sh_name)].decode()
+                  if name == ".rodata" and sh_size > 100000:
+                      hdr = bytearray(64)
+                      struct.pack_into("<HBB", hdr, 0, 0x20, 0xda, 0x27)
+                      struct.pack_into("<HHBBBB4s4B4B", hdr, 4, 20, 0, 0, 0, 2, 0, b"CmnD", 1,0,0,0, 1,0,0,0)
+                      struct.pack_into("<I", hdr, 0x20, 0)
+                      d[sh_offset : sh_offset + sh_size] = b"\0" * sh_size
+                      d[sh_offset : sh_offset + len(hdr)] = hdr
+                      open(p, "wb").write(bytes(d))
+                      print(f"Slimmed {p} .rodata ({sh_size} B -> empty ICU header)")
+          PYICU
+          # Audit DT_NEEDED for drmprobe/eglprobe/Mesa Freedreno (fail fast if any lib missing)
+          python3 - <<'PYELF'
+          import os, struct
+          root = "initramfs-root"
+          present = set()
+          for r, _, fns in os.walk(root):
+              for fn in fns:
+                  if ".so" in fn:
+                      present.add(fn)
+          def needed(path):
+              d = open(path, "rb").read()
+              if len(d) < 64 or d[:4] != b"\x7fELF" or d[4] != 2:
+                  return []
+              e_shoff = struct.unpack_from("<Q", d, 40)[0]
+              e_shentsize, e_shnum = struct.unpack_from("<HH", d, 58)
+              secs = [struct.unpack_from("<IIQQQQI", d, e_shoff + i*e_shentsize) for i in range(e_shnum)]
+              out = []
+              for _, st, _, _, soff, ssz, slink in secs:
+                  if st == 6:
+                      _, _, _, _, toff, tsz, _ = secs[slink]
+                      tab = d[toff:toff+tsz]
+                      for j in range(0, ssz, 16):
+                          tag, val = struct.unpack_from("<qQ", d, soff + j)
+                          if tag == 1:
+                              out.append(tab[val:tab.find(b"\0", val)].decode())
+              return out
+          targets = [
+              "bin/drmprobe",
+              "bin/eglprobe",
+              "usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0",
+              "usr/lib/aarch64-linux-gnu/dri/msm_dri.so",
+              "usr/lib/aarch64-linux-gnu/libgbm.so.1",
+              "usr/lib/aarch64-linux-gnu/libLLVM-17.so.1",
+          ]
+          missing = {}
+          for t in targets:
+              p = os.path.join(root, t)
+              for dep in needed(p):
+                  if dep not in present:
+                      missing.setdefault(dep, []).append(t)
+          if missing:
+              raise SystemExit(f"FATAL: missing runtime shared libraries: {missing}")
+          print("ELF dependency audit PASSED for drmprobe/eglprobe/Mesa/LLVM")
+          PYELF
           # Keep only GPU + ath10k firmware in the PoC initramfs
           find initramfs-root/lib/firmware -type f \
             ! -path 'initramfs-root/lib/firmware/ath10k/*' \
@@ -485,7 +575,7 @@ jobs:
             --second_offset 0xf00000 \
             --tags_offset 0x100 \
             --board sagit \
-            --cmdline "clk_ignore_unused pd_ignore_unused console=tty1 msm.separate_gpu_kms=1 loglevel=7 panic=10 pstore.backend=ramoops" \
+            --cmdline "clk_ignore_unused pd_ignore_unused iommu.passthrough=1 loglevel=4 panic=10 pstore.backend=ramoops" \
             --output boot-upstream.img
           python3 - <<'PYEOF'
           import struct

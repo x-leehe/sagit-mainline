@@ -1,0 +1,46 @@
+From: Xiaomi Mi 6 Mainline Ch1 PoC <sagit-mainline@local>
+Subject: [PATCH] drm/msm/dpu: take vblank ref before arming command-mode flip event
+
+ilertnost commit 551221d ("drm/msm/dpu: cmd: complete page flips at the next
+vblank") calls drm_crtc_arm_vblank_event() in dpu_crtc_commit_kickoff()
+without taking a vblank reference first. Because drm_crtc_arm_vblank_event()
+transfers a vblank reference to the vblank IRQ handler (which calls
+drm_vblank_put() on delivery), it consumed msm_atomic_commit_tail()'s own
+vblank reference, causing drm_WARN_ON(atomic_read(&vblank->refcount) == 0)
+in drm_vblank_put() on every atomic commit.
+
+Acquire a vblank reference with drm_crtc_vblank_get() before taking
+event_lock and arming the event, releasing it if the event was cleared in the
+meantime, and leaving dpu_crtc->event untouched for the fallback path if
+vblank is disabled.
+---
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index e74edfd..a2145f8 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1135,12 +1135,21 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
+ 	 * render the next frame and costs a full period per commit (i.e. it
+ 	 * halves the achievable frame rate).
+ 	 */
+-	spin_lock_irqsave(&crtc->dev->event_lock, flags);
+ 	if (dpu_crtc->event) {
+-		drm_crtc_arm_vblank_event(crtc, dpu_crtc->event);
+-		dpu_crtc->event = NULL;
++		int vbl_ret = drm_crtc_vblank_get(crtc);
++		bool armed = false;
++
++		spin_lock_irqsave(&crtc->dev->event_lock, flags);
++		if (dpu_crtc->event && !vbl_ret) {
++			drm_crtc_arm_vblank_event(crtc, dpu_crtc->event);
++			dpu_crtc->event = NULL;
++			armed = true;
++		}
++		spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++
++		if (!vbl_ret && !armed)
++			drm_crtc_vblank_put(crtc);
+ 	}
+-	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+ 
+ 	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
+ 		/* acquire bandwidth and other resources */

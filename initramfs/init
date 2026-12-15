@@ -16,7 +16,7 @@ mount -t pstore pstore /sys/fs/pstore 2>/dev/null
 export TERM=vt100
 export PS1='sagit-ch1# '
 export EGL_PLATFORM=surfaceless
-export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 export LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/dri
 echo "<6>sagit-ch1: init start" > /dev/kmsg
 

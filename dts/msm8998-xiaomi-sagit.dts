@@ -922,9 +922,11 @@
 	status = "okay";
 
 	default-brightness = <800>;
-	qcom,switching-freq = <800>;
+	/* Matches downstream Mi 6 (sagit) PMI8998 WLED configuration (600 kHz, ext PFET). */
+	qcom,switching-freq = <600>;
 	qcom,ovp-millivolt = <29600>;
 	qcom,current-boost-limit = <970>;
+	qcom,external-pfet;
 	/*
 	 * The JDI panel used on sagit only has two LED strings connected.
 	 * Enabling all four makes the boost converter drive open strings and

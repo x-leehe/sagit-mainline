@@ -25,6 +25,14 @@ CONFIG_LIBCRC32C=y
 CONFIG_PRINTK=y
 CONFIG_FRAMEBUFFER_CONSOLE=y
 
+# RTC：hctosys/systohc 使用 rtc0；PM8XXX RTC 允许通过 allow-set-time 属性设置时间
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_HCTOSYS=y
+CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
+CONFIG_RTC_SYSTOHC=y
+CONFIG_RTC_SYSTOHC_DEVICE="rtc0"
+CONFIG_RTC_DRV_PM8XXX=y
+
 # --- 容器与防火墙网络（Docker / Podman / Tailscale / NF_TABLES 完整就绪） ---
 # Netfilter 核心与连接跟踪
 CONFIG_NETFILTER=y
@@ -169,7 +177,7 @@ CONFIG_RMI4_F11=y
 # watchdog resets the phone a few seconds into an initramfs boot.
 CONFIG_QCOM_WDT=y
 # 禁用内置 g_serial，否则会在内核早期抢占唯一 UDC (a800000.usb) 导致 configfs ACM+RNDIS 报 -EBUSY
-# CONFIG_U_SERIAL_CONSOLE is not set
+CONFIG_U_SERIAL_CONSOLE=y
 # CONFIG_USB_G_SERIAL is not set
 
 # 完整蓝牙协议栈与 HID / A2DP / BNEP 支持 (WCN3990 BLE / Classic / RFCOMM / BNEP / UHID)

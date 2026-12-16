@@ -1,0 +1,174 @@
+From: sagit-mainline <sagit@local>
+Subject: [PATCH] media: venus: add temporary probe diagnostics for sagit debug
+
+Temporary dev_err-level traces around Venus firmware loading, PAS
+authentication and HFI initialization.  They are intended for a single
+debug build to locate the crash seen on Xiaomi Mi 6 when probing Venus
+with the IOMMU group switched to DMA mode and the real firmware.
+
+Signed-off-by: sagit-mainline <sagit@local>
+---
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -512,29 +512,50 @@
+ 	if (ret < 0)
+ 		goto err_runtime_disable;
+ 
++	dev_err(dev, "VENUS_TRACE: probe start (pm_runtime_get_sync ok)\n");
+ 	ret = venus_firmware_init(core);
+ 	if (ret)
+ 		goto err_runtime_disable;
+-
++	dev_err(dev, "VENUS_TRACE: firmware_init ok use_tz=%d\n", core->use_tz);
++
++	dev_err(dev, "VENUS_TRACE: calling venus_boot\n");
+ 	ret = venus_boot(core);
+-	if (ret)
++	if (ret) {
++		dev_err(dev, "VENUS_TRACE: venus_boot failed %d\n", ret);
+ 		goto err_firmware_deinit;
+-
++	}
++	dev_err(dev, "VENUS_TRACE: venus_boot ok\n");
++
++	dev_err(dev, "VENUS_TRACE: calling venus_firmware_cfg\n");
+ 	ret = venus_firmware_cfg(core);
+-	if (ret)
++	if (ret) {
++		dev_err(dev, "VENUS_TRACE: venus_firmware_cfg failed %d\n", ret);
+ 		goto err_venus_shutdown;
+-
++	}
++
++	dev_err(dev, "VENUS_TRACE: calling hfi_core_resume\n");
+ 	ret = hfi_core_resume(core, true);
+-	if (ret)
++	if (ret) {
++		dev_err(dev, "VENUS_TRACE: hfi_core_resume failed %d\n", ret);
+ 		goto err_venus_shutdown;
+-
++	}
++	dev_err(dev, "VENUS_TRACE: hfi_core_resume ok\n");
++
++	dev_err(dev, "VENUS_TRACE: calling hfi_core_init\n");
+ 	ret = hfi_core_init(core);
+-	if (ret)
++	if (ret) {
++		dev_err(dev, "VENUS_TRACE: hfi_core_init failed %d\n", ret);
+ 		goto err_venus_shutdown;
+-
++	}
++	dev_err(dev, "VENUS_TRACE: hfi_core_init ok\n");
++
++	dev_err(dev, "VENUS_TRACE: calling venus_firmware_check\n");
+ 	ret = venus_firmware_check(core);
+-	if (ret)
++	if (ret) {
++		dev_err(dev, "VENUS_TRACE: venus_firmware_check failed %d\n", ret);
+ 		goto err_core_deinit;
++	}
++	dev_err(dev, "VENUS_TRACE: firmware_check ok\n");
+ 
+ 	if (core->res->dec_nodename || core->res->enc_nodename) {
+ 		ret = venus_add_dynamic_nodes(core);
+diff --git a/drivers/media/platform/qcom/venus/firmware.c b/drivers/media/platform/qcom/venus/firmware.c
+--- a/drivers/media/platform/qcom/venus/firmware.c
++++ b/drivers/media/platform/qcom/venus/firmware.c
+@@ -59,7 +59,9 @@
+ 	int ret;
+ 
+ 	if (core->use_tz) {
++		dev_err(core->dev, "VENUS_TRACE set_hw_state resume=%d calling qcom_pas_set_remote_state\n", resume);
+ 		ret = qcom_pas_set_remote_state(resume, 0);
++		dev_err(core->dev, "VENUS_TRACE set_hw_state resume=%d ret=%d\n", resume, ret);
+ 		if (resume && ret == -EINVAL)
+ 			ret = 0;
+ 		return ret;
+@@ -98,19 +100,26 @@
+ 		dev_err(dev, "failed to lookup reserved memory-region\n");
+ 		return -EINVAL;
+ 	}
++	dev_err(dev, "VENUS_TRACE load_fw: region %llx size %#llx fwname=%s\n",
++		(unsigned long long)res.start,
++		(unsigned long long)resource_size(&res), fwname);
+ 
+ 	ret = request_firmware(&mdt, fwname, dev);
+ 	if (ret < 0)
+ 		return ret;
++	dev_err(dev, "VENUS_TRACE load_fw: request_firmware ok size=%zu\n", mdt->size);
+ 
+ 	fw_size = qcom_mdt_get_size(mdt);
+ 	if (fw_size < 0) {
+ 		ret = fw_size;
+ 		goto err_release_fw;
+ 	}
++	dev_err(dev, "VENUS_TRACE load_fw: qcom_mdt_get_size=%zd\n", fw_size);
+ 
+ 	*mem_phys = res.start;
+ 	*mem_size = resource_size(&res);
++	dev_err(dev, "VENUS_TRACE load_fw: mem_phys=%llx mem_size=%#llx\n",
++		(unsigned long long)*mem_phys, (unsigned long long)*mem_size);
+ 
+ 	if (*mem_size < fw_size || fw_size > VENUS_FW_MEM_SIZE) {
+ 		ret = -EINVAL;
+@@ -123,13 +132,17 @@
+ 		ret = -ENOMEM;
+ 		goto err_release_fw;
+ 	}
+-
++	dev_err(dev, "VENUS_TRACE load_fw: memremap ok va=%px\n", mem_va);
++
++	dev_err(dev, "VENUS_TRACE load_fw: calling %s use_tz=%d\n",
++		core->use_tz ? "qcom_mdt_load" : "qcom_mdt_load_no_init", core->use_tz);
+ 	if (core->use_tz)
+ 		ret = qcom_mdt_load(dev, mdt, fwname, VENUS_PAS_ID,
+ 				    mem_va, *mem_phys, *mem_size, NULL);
+ 	else
+ 		ret = qcom_mdt_load_no_init(dev, mdt, fwname, mem_va,
+ 					    *mem_phys, *mem_size, NULL);
++	dev_err(dev, "VENUS_TRACE load_fw: load ret=%d\n", ret);
+ 
+ 	memunmap(mem_va);
+ err_release_fw:
+@@ -229,20 +242,28 @@
+ 
+ 	ret = venus_load_fw(core, fwpath, &mem_phys, &mem_size);
+ 	if (ret) {
++		dev_err(dev, "VENUS_TRACE boot: venus_load_fw failed %d\n", ret);
+ 		dev_err(dev, "fail to load video firmware\n");
+ 		return -EINVAL;
+ 	}
++	dev_err(dev, "VENUS_TRACE boot: load_fw ok mem_phys=%llx mem_size=%#llx\n",
++		(unsigned long long)mem_phys, (unsigned long long)mem_size);
+ 
+ 	core->fw.mem_size = mem_size;
+ 	core->fw.mem_phys = mem_phys;
+ 
+-	if (core->use_tz)
++	if (core->use_tz) {
++		dev_err(dev, "VENUS_TRACE boot: calling qcom_pas_auth_and_reset\n");
+ 		ret = qcom_pas_auth_and_reset(VENUS_PAS_ID);
+-	else
++		dev_err(dev, "VENUS_TRACE boot: auth_and_reset ret=%d\n", ret);
++	} else {
+ 		ret = venus_boot_no_tz(core, mem_phys, mem_size);
+-
+-	if (ret)
++	}
++
++	if (ret) {
++		dev_err(dev, "VENUS_TRACE boot: start failed %d\n", ret);
+ 		return ret;
++	}
+ 
+ 	if (core->use_tz && res->cp_size) {
+ 		/*
+@@ -267,6 +288,7 @@
+ 		}
+ 	}
+ 
++	dev_err(dev, "VENUS_TRACE boot: done\n");
+ 	return 0;
+ }
+ 

@@ -1,0 +1,36 @@
+From: Linux upstream <linux-arm-msm@vger.kernel.org>
+Subject: [PATCH] power: supply: qcom_smbx: read the charging status without the power supply
+
+smb_get_iio_chan() reads the charging status through
+power_supply_get_property(chip->chg_psy), but chip->chg_psy is assigned only
+when devm_power_supply_register() returns, and the power supply core already
+calls get_property() from inside the registration, for its uevents.  If
+another driver has taken a reference to the supply by then, the core lets the
+call through, and reading CURRENT_NOW or VOLTAGE_NOW dereferences the NULL
+chg_psy.
+
+Call smb_get_prop_status() directly, like smb_get_property() already does for
+POWER_SUPPLY_PROP_STATUS.
+
+Fixes: 8648aeb5d7b7 ("power: supply: add Qualcomm PMI8998 SMB2 Charger driver")
+---
+Based on the 2026-10-08 linux-arm-msm patch "power: supply: qcom_smbx: read
+the charging status without the power supply".
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -609,10 +609,9 @@ static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
+ {
+ 	int rc;
+-	union power_supply_propval status;
++	int status;
+ 
+-	rc = power_supply_get_property(chip->chg_psy, POWER_SUPPLY_PROP_STATUS,
+-				       &status);
+-	if (rc < 0 || status.intval != POWER_SUPPLY_STATUS_CHARGING) {
++	rc = smb_get_prop_status(chip, &status);
++	if (rc < 0 || status != POWER_SUPPLY_STATUS_CHARGING) {
+ 		*val = 0;
+ 		return 0;
+ 	}

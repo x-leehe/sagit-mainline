@@ -604,7 +604,7 @@ jobs:
             --second_offset 0xf00000 \
             --tags_offset 0x100 \
             --board sagit \
-            --cmdline "console=ttyGS0 clk_ignore_unused pd_ignore_unused iommu.passthrough=1 loglevel=4 panic=10 pstore.backend=ramoops" \
+            --cmdline "console=ttyGS0 console=tty0 clk_ignore_unused pd_ignore_unused iommu.passthrough=1 loglevel=4 panic=10 pstore.backend=ramoops" \
             --output boot-upstream.img
           python3 - <<'PYEOF'
           import struct
